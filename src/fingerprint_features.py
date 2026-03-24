@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, List, Tuple
+from typing import Iterable, List, Protocol, Tuple
 
 import cv2
 import numpy as np
@@ -20,21 +20,36 @@ class FeatureConfig:
     hog_cells_per_block: Tuple[int, int] = (2, 2)
 
 
-def preprocess_image(image: np.ndarray, image_size: Tuple[int, int]) -> np.ndarray:
-    """Normalize, denoise and resize fingerprint image."""
-    if image is None:
-        raise ValueError("Input image is empty.")
+class ImagePreprocessor(Protocol):
+    def preprocess(self, image: np.ndarray) -> np.ndarray:
+        ...
 
-    if image.ndim == 3:
-        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    else:
-        gray = image.copy()
 
-    resized = cv2.resize(gray, image_size, interpolation=cv2.INTER_AREA)
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-    enhanced = clahe.apply(resized)
-    denoised = cv2.GaussianBlur(enhanced, (3, 3), 0)
-    return denoised
+class FingerprintPreprocessor:
+    """Handle only image normalization and enhancement."""
+
+    def __init__(self, image_size: Tuple[int, int]) -> None:
+        self.image_size = image_size
+
+    def preprocess(self, image: np.ndarray) -> np.ndarray:
+        if image is None:
+            raise ValueError("Input image is empty.")
+
+        if image.ndim == 3:
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = image.copy()
+
+        resized = cv2.resize(gray, self.image_size, interpolation=cv2.INTER_AREA)
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        enhanced = clahe.apply(resized)
+        denoised = cv2.GaussianBlur(enhanced, (3, 3), 0)
+        return denoised
+
+
+class FeatureExtractor(Protocol):
+    def extract(self, image: np.ndarray) -> np.ndarray:
+        ...
 
 
 def _extract_lbp_hist(image: np.ndarray, cfg: FeatureConfig) -> np.ndarray:
@@ -67,13 +82,30 @@ def _extract_hog(image: np.ndarray, cfg: FeatureConfig) -> np.ndarray:
     return hog_vector.astype(np.float32)
 
 
+class LBPHOGFeatureExtractor:
+    """Extract only fingerprint descriptors (LBP + HOG)."""
+
+    def __init__(self, cfg: FeatureConfig, preprocessor: ImagePreprocessor | None = None) -> None:
+        self.cfg = cfg
+        self.preprocessor = preprocessor or FingerprintPreprocessor(cfg.image_size)
+
+    def extract(self, image: np.ndarray) -> np.ndarray:
+        prep = self.preprocessor.preprocess(image)
+        lbp_hist = _extract_lbp_hist(prep, self.cfg)
+        hog_vector = _extract_hog(prep, self.cfg)
+        vector = np.concatenate([lbp_hist, hog_vector], axis=0)
+        norm = np.linalg.norm(vector) + 1e-8
+        return (vector / norm).astype(np.float32)
+
+
+def preprocess_image(image: np.ndarray, image_size: Tuple[int, int]) -> np.ndarray:
+    """Backward-compatible helper."""
+    return FingerprintPreprocessor(image_size).preprocess(image)
+
+
 def extract_feature_vector(image: np.ndarray, cfg: FeatureConfig) -> np.ndarray:
-    prep = preprocess_image(image, cfg.image_size)
-    lbp_hist = _extract_lbp_hist(prep, cfg)
-    hog_vector = _extract_hog(prep, cfg)
-    vector = np.concatenate([lbp_hist, hog_vector], axis=0)
-    norm = np.linalg.norm(vector) + 1e-8
-    return (vector / norm).astype(np.float32)
+    """Backward-compatible helper."""
+    return LBPHOGFeatureExtractor(cfg).extract(image)
 
 
 def load_images_from_dir(data_dir: Path) -> List[Path]:
@@ -86,6 +118,7 @@ def load_images_from_dir(data_dir: Path) -> List[Path]:
 
 
 def build_feature_matrix(image_paths: Iterable[Path], cfg: FeatureConfig) -> Tuple[np.ndarray, List[str]]:
+    extractor = LBPHOGFeatureExtractor(cfg)
     vectors: List[np.ndarray] = []
     valid_paths: List[str] = []
 
@@ -93,7 +126,7 @@ def build_feature_matrix(image_paths: Iterable[Path], cfg: FeatureConfig) -> Tup
         image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
         if image is None:
             continue
-        vector = extract_feature_vector(image, cfg)
+        vector = extractor.extract(image)
         vectors.append(vector)
         valid_paths.append(str(path))
 

@@ -6,26 +6,15 @@ from typing import List, Tuple
 import cv2
 import numpy as np
 import streamlit as st
-from sklearn.metrics.pairwise import cosine_similarity
 
-from src.fingerprint_features import FeatureConfig, extract_feature_vector, preprocess_image
+from src.fingerprint_features import FeatureConfig, LBPHOGFeatureExtractor, preprocess_image
 from src.index_storage import load_index
+from src.retrieval import CosineSimilarityRetriever
 
 
 @st.cache_resource
 def load_db(index_dir: Path) -> Tuple[np.ndarray, List[str]]:
     return load_index(index_dir)
-
-
-def retrieve_top_k(
-    query_vector: np.ndarray,
-    db_features: np.ndarray,
-    db_paths: List[str],
-    top_k: int = 5,
-) -> List[Tuple[str, float]]:
-    sims = cosine_similarity(query_vector.reshape(1, -1), db_features).ravel()
-    top_idx = np.argsort(-sims)[:top_k]
-    return [(db_paths[i], float(sims[i])) for i in top_idx]
 
 
 st.set_page_config(page_title="Fingerprint Retrieval", layout="wide")
@@ -54,10 +43,13 @@ if query_bgr is None:
     st.stop()
 
 cfg = FeatureConfig()
+extractor = LBPHOGFeatureExtractor(cfg)
+retriever = CosineSimilarityRetriever()
 query_gray = cv2.cvtColor(query_bgr, cv2.COLOR_BGR2GRAY)
 query_prep = preprocess_image(query_gray, cfg.image_size)
-query_vec = extract_feature_vector(query_gray, cfg)
-results = retrieve_top_k(query_vec, db_features, db_paths, top_k=top_k)
+query_vec = extractor.extract(query_gray)
+raw_results = retriever.retrieve_top_k(query_vec, db_features, db_paths, top_k=top_k)
+results: List[Tuple[str, float]] = [(item.path, item.score) for item in raw_results]
 
 col1, col2 = st.columns([1, 2])
 with col1:

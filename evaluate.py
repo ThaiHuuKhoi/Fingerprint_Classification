@@ -5,11 +5,10 @@ from pathlib import Path
 from typing import List, Tuple
 
 import cv2
-import numpy as np
-from sklearn.metrics.pairwise import cosine_similarity
 
-from src.fingerprint_features import FeatureConfig, extract_feature_vector, load_images_from_dir
+from src.fingerprint_features import FeatureConfig, LBPHOGFeatureExtractor, load_images_from_dir
 from src.index_storage import load_index
+from src.retrieval import CosineSimilarityRetriever
 
 
 def get_identity_from_filename(path: str) -> str:
@@ -19,17 +18,6 @@ def get_identity_from_filename(path: str) -> str:
     if len(parts) >= 2:
         return parts[1].lower()
     return name.lower()
-
-
-def retrieve_top_k(
-    query_vector: np.ndarray,
-    db_features: np.ndarray,
-    db_paths: List[str],
-    top_k: int = 5,
-) -> List[Tuple[str, float]]:
-    sims = cosine_similarity(query_vector.reshape(1, -1), db_features).ravel()
-    top_idx = np.argsort(-sims)[:top_k]
-    return [(db_paths[i], float(sims[i])) for i in top_idx]
 
 
 def parse_args() -> argparse.Namespace:
@@ -66,6 +54,8 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     cfg = FeatureConfig()
+    extractor = LBPHOGFeatureExtractor(cfg)
+    retriever = CosineSimilarityRetriever()
     db_features, db_paths = load_index(args.index_dir)
     query_paths = load_images_from_dir(args.query_dir)
 
@@ -86,8 +76,9 @@ def main() -> None:
             skipped += 1
             continue
 
-        qvec = extract_feature_vector(query_img, cfg)
-        results = retrieve_top_k(qvec, db_features, db_paths, top_k=args.top_k)
+        qvec = extractor.extract(query_img)
+        raw_results = retriever.retrieve_top_k(qvec, db_features, db_paths, top_k=args.top_k)
+        results: List[Tuple[str, float]] = [(item.path, item.score) for item in raw_results]
 
         q_id = get_identity_from_filename(str(query_path))
         r_ids = [get_identity_from_filename(path) for path, _ in results]

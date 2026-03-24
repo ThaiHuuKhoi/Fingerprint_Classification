@@ -5,22 +5,10 @@ from pathlib import Path
 from typing import List, Tuple
 
 import cv2
-import numpy as np
-from sklearn.metrics.pairwise import cosine_similarity
 
-from src.fingerprint_features import FeatureConfig, extract_feature_vector
+from src.fingerprint_features import FeatureConfig, LBPHOGFeatureExtractor
 from src.index_storage import load_index
-
-
-def retrieve_top_k(
-    query_vector: np.ndarray,
-    db_features: np.ndarray,
-    db_paths: List[str],
-    top_k: int = 5,
-) -> List[Tuple[str, float]]:
-    sims = cosine_similarity(query_vector.reshape(1, -1), db_features).ravel()
-    top_idx = np.argsort(-sims)[:top_k]
-    return [(db_paths[i], float(sims[i])) for i in top_idx]
+from src.retrieval import CosineSimilarityRetriever
 
 
 def parse_args() -> argparse.Namespace:
@@ -52,8 +40,11 @@ def main() -> None:
         raise FileNotFoundError(f"Cannot read query image: {args.query}")
 
     cfg = FeatureConfig()
-    query_vector = extract_feature_vector(query_image, cfg)
-    results = retrieve_top_k(query_vector, db_features, db_paths, top_k=args.top_k)
+    extractor = LBPHOGFeatureExtractor(cfg)
+    retriever = CosineSimilarityRetriever()
+    query_vector = extractor.extract(query_image)
+    raw_results = retriever.retrieve_top_k(query_vector, db_features, db_paths, top_k=args.top_k)
+    results: List[Tuple[str, float]] = [(item.path, item.score) for item in raw_results]
 
     if results[0][1] < args.unknown_threshold:
         print(
