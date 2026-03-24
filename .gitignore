@@ -1,1 +1,5 @@
 Dataset/
+index/
+index_enhace/
+*.npy
+__pycache__/
